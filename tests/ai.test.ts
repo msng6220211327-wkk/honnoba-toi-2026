@@ -36,6 +36,7 @@ const v = { ready: false, question: 'どんな場面？', options: ['朝', '夜'
 before(async () => {
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
   process.env.GEMINI_API_KEY = 'test';
+  process.env.GEMINI_WAIT_MS = '10';
   process.env.GOOGLE_GEMINI_BASE_URL = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   ({ ask } = await import('../lib/ai.ts'));
   tasks = await import('../lib/tasks.ts');
@@ -99,4 +100,15 @@ test('通信が途中で切れたら、次のモデルで試す', async () => {
   replies = [{ status: 0, body: null }, ok(v)];
   assert.deepEqual(await ask(tasks.nextTask(d)), v);
   assert.equal(sent.at(-1)!.model, 'gemini-3.5-flash-lite');
+});
+
+test('全モデルが混雑していても、もう一巡して返事をもらう', async () => {
+  const busy = err(503, 'UNAVAILABLE');
+  replies = [busy, busy, busy, ok(v)];
+  assert.deepEqual(await ask(tasks.nextTask(d)), v);
+  assert.equal(sent.length, 4);
+  sent = [];
+  replies = [busy];
+  await assert.rejects(ask(tasks.nextTask(d)), { code: 'RATE', detail: 'status 503' });
+  assert.equal(sent.length, 6);
 });

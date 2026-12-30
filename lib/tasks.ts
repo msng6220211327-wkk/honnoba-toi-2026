@@ -163,7 +163,7 @@ export const bookCandidates = z.object({
 
 export const bookCandidatesTask = (i: BooksInput, avoid: string[]): Task<typeof bookCandidates> => ({
   schema: bookCandidates,
-  effort: 'medium',
+  effort: 'low',
   system: VOICE,
   user: `次は、ある人が2026年に心が動いたことを話してくれた対話です。同じことに引っかかり、長く考え続けてきた人の本を、候補として9冊挙げてください。このあと書籍データベースで実在を確認します。
 
@@ -181,7 +181,7 @@ export const bookPicks = z.object({
   picks: z
     .array(
       z.object({
-        id: z.string().describe('候補の id をそのまま'),
+        id: z.string().describe('候補の id の数字'),
         angle: z.string().describe('この本がどこから話に近づくか。学問の名前は使わない。12字以内。例: 遠い国の暮らしから'),
         hook: z.string().describe('本を開きたくなる一言。答えは言わない。34字以内'),
         overview: z.string().describe('本の概要。90字以内'),
@@ -197,14 +197,14 @@ export const bookPicks = z.object({
 
 export const bookPicksTask = (i: BooksInput, verified: VerifiedBook[]): Task<typeof bookPicks> => ({
   schema: bookPicks,
-  effort: 'medium',
+  effort: 'low',
   system: VOICE,
   user: `実在を確認できた本の一覧から、この人の話に異なる角度から近づける3冊を選び、紹介文を書いてください。
 
 ${data(story(i.dialogue))}
 
 候補:
-${data(verified.map((b) => ({ id: b.id, 書名: b.title, 著者: b.author, 出版社: b.publisher, 出版年: b.year, 紹介文: b.description.slice(0, 600) || '(なし)', 角度: b.angle })))}
+${data(verified.map((b, k) => ({ id: String(k + 1), 書名: b.title, 著者: b.author, 出版社: b.publisher, 出版年: b.year, 紹介文: b.description.slice(0, 600) || '(なし)', 角度: b.angle })))}
 
 - 3冊は、著者の立場や近づき方を変える。1冊は「はじめての一冊に」にあたる本にする。
 - 概要は紹介文に沿って書く。紹介文がない本は、確実に知っている範囲だけを控えめに書く。

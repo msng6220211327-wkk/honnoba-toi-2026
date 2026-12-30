@@ -42,7 +42,7 @@ export type VerifiedBook = {
   angle: string;
 };
 
-export type Book = VerifiedBook & Omit<BookNote, 'id'>;
+export type Book = VerifiedBook & Omit<BookNote, 'id' | 'level'> & { level: BookNote['level'] | '' };
 export type BooksInput = { dialogue: Dialogue; exclude: string[] };
 export type BooksProgress = { stage: 'search' | 'verify' | 'choose'; found: number };
 

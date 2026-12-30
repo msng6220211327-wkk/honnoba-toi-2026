@@ -5,9 +5,12 @@ import type { Task } from './tasks.ts';
 import { AppError } from './types.ts';
 
 /** 無料枠の回数制限はモデルごとに数えられるので、上限に達したら次のモデルを使う */
-const MODELS = (process.env.GEMINI_MODELS || 'gemini-3.8-flash,gemini-3.5-flash-lite').split(',').map((m) => m.trim()).filter(Boolean);
+const MODELS = (process.env.GEMINI_MODELS || 'gemini-3.8-flash,gemini-3.5-flash-lite,gemini-3.1-flash-lite').split(',').map((m) => m.trim()).filter(Boolean);
 const EFFORT = { minimal: ThinkingLevel.MINIMAL, low: ThinkingLevel.LOW, medium: ThinkingLevel.MEDIUM };
 const BLOCKED: (FinishReason | undefined)[] = [FinishReason.SAFETY, FinishReason.PROHIBITED_CONTENT, FinishReason.BLOCKLIST, FinishReason.SPII];
+/** 全モデルが混雑していたら、少し待ってもう一巡する。ここを過ぎたらあきらめる */
+const WAIT = Number(process.env.GEMINI_WAIT_MS ?? 2000);
+const DEADLINE = 85_000;
 let client: GoogleGenAI | undefined;
 
 /**
@@ -16,11 +19,19 @@ let client: GoogleGenAI | undefined;
  */
 export async function ask<S extends z.ZodType>(task: Task<S>, onText?: (text: string) => void): Promise<z.infer<S>> {
   if (!process.env.GEMINI_API_KEY) throw new AppError('CONFIG');
-  client ??= new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY, httpOptions: { timeout: 90_000 } });
+  client ??= new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY, httpOptions: { timeout: 40_000 } });
   const { $schema: _, ...schema } = z.toJSONSchema(task.schema);
   let last: 'RATE' | 'CONFIG' | 'AI' = 'AI';
   let detail = '';
-  for (const model of MODELS) {
+  const start = Date.now();
+  const dead = new Set<string>();
+  for (const [i, model] of [...MODELS, ...MODELS].entries()) {
+    if (dead.has(model)) continue;
+    if (i >= MODELS.length && !dead.has('waited')) {
+      dead.add('waited');
+      await new Promise((r) => setTimeout(r, WAIT));
+    }
+    if (Date.now() - start > DEADLINE) break;
     let thinking = true;
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
@@ -73,8 +84,9 @@ export async function ask<S extends z.ZodType>(task: Task<S>, onText?: (text: st
           thinking = false;
           continue;
         }
-        // 上限(429)、混雑(5xx)、使えないモデル名(404)なら、次のモデルで試す
-        last = e.status === 429 ? 'RATE' : e.status === 404 ? 'CONFIG' : 'AI';
+        // 上限(429)と使えないモデル名(404)は、待っても変わらないので外す。混雑(5xx)は二巡目でまた試す
+        if (e.status < 500) dead.add(model);
+        last = e.status === 429 || e.status >= 500 ? 'RATE' : e.status === 404 ? 'CONFIG' : 'AI';
         break;
       }
     }

@@ -195,7 +195,7 @@ export function App({ api, env }: { api: Api; env: ShareEnv }) {
       const code = e instanceof AppError ? e.code : 'AI';
       const detail = e instanceof AppError ? e.detail : 'app';
       // AIの返事を使えなくても、本人の文章から手がかりのある文を出して先へ進めるようにする
-      if (code === 'AI') return go({ screen: 'candidates', extraction: { candidates: rank(lines).slice(0, 4).map((question) => ({ question, basis: '' })), done: true, plain: detail || 'unknown' } });
+      if (code === 'AI' || code === 'RATE') return go({ screen: 'candidates', extraction: { candidates: rank(lines).slice(0, 4).map((question) => ({ question, basis: '' })), done: true, plain: detail || 'unknown' } });
       setError({ code, detail, retry: () => void analyze(pasted), back: () => { setError(null); go({ screen: 'paste' }); } });
     }
   };
@@ -840,17 +840,18 @@ function BookCard({ b, i, total, next, searchUrl }: { b: Book; i: number; total:
         <Rise i={6} className="sheet">
           <h2>この本を選んだわけ</h2>
           <p>{b.reason}</p>
-          <h2>どんな本？</h2>
-          <p>{b.overview}</p>
-          <h2>出会える視点</h2>
-          <p>{b.view}</p>
-          <h2>この本で深まる問い</h2>
-          <p>{b.deepens}</p>
-          <h2>読みやすさ</h2>
-          <p>
-            <b className="level">{b.level}</b>
-            {b.readingTip}
-          </p>
+          {b.overview && <><h2>どんな本？</h2><p>{b.overview}</p></>}
+          {b.view && <><h2>出会える視点</h2><p>{b.view}</p></>}
+          {b.deepens && <><h2>この本で深まる問い</h2><p>{b.deepens}</p></>}
+          {b.level && (
+            <>
+              <h2>読みやすさ</h2>
+              <p>
+                <b className="level">{b.level}</b>
+                {b.readingTip}
+              </p>
+            </>
+          )}
           <p className="meta">{meta}</p>
           <ul className="links">
             {b.sources.map((x) => (

@@ -37,12 +37,36 @@ export async function recommend(
   if (!pool.size) throw new AppError('BOOK_NONE');
 
   onProgress({ stage: 'choose', found: pool.size });
-  const { picks }: z.infer<typeof bookPicks> = await ask(bookPicksTask(input, [...pool.values()]));
+  const list = [...pool.values()];
+  let picks: z.infer<typeof bookPicks>['picks'];
+  try {
+    ({ picks } = await ask(bookPicksTask(input, list)));
+  } catch (e) {
+    // 実在を確かめた本はもうあるので、紹介文だけのために止めない
+    if (!(e instanceof AppError) || !['AI', 'RATE'].includes(e.code)) throw e;
+    return plain(list);
+  }
   const chosen = new Map<string, Book>();
   for (const p of picks) {
-    const b = pool.get(p.id);
-    if (b) chosen.set(b.id, { ...b, ...p });
+    // AIには短い番号で答えてもらう。ISBNを書き写させると、1桁の違いで本が見つからなくなる
+    const b = list[Number(p.id) - 1];
+    if (b) chosen.set(b.id, { ...b, ...p, id: b.id });
   }
-  if (!chosen.size) throw new AppError('AI');
-  return [...chosen.values()].slice(0, 3);
+  return chosen.size ? [...chosen.values()].slice(0, 3) : plain(list);
 }
+
+/** AIが紹介文を書けなかったとき。データベースの紹介文だけを使い、足りないところは空のままにする */
+const plain = (list: VerifiedBook[]): Book[] =>
+  [...list]
+    .sort((a, b) => Number(!!b.description) - Number(!!a.description))
+    .slice(0, 3)
+    .map((b) => ({
+      ...b,
+      hook: 'この人は、\nどう考えたんだろう',
+      overview: b.description.length > 160 ? `${b.description.slice(0, 160)}…` : b.description,
+      reason: 'あなたの話をもとに、AIが候補に挙げた本です。いま混み合っていて、くわしい紹介文を用意できませんでした。',
+      view: '',
+      deepens: '',
+      level: '',
+      readingTip: '',
+    }));

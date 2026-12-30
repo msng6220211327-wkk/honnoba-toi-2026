@@ -9,7 +9,7 @@ type Lookup = { hits: Hit[]; down: boolean; why?: string };
 const failed = (e: unknown): Lookup => ({ hits: [], down: true, why: /^\w+ \d+$/.test((e as Error).message) ? (e as Error).message : (e as Error).name });
 
 const TIMEOUT = 9000;
-const get = (url: string) => fetch(url, { signal: AbortSignal.timeout(TIMEOUT), headers: { accept: '*/*' } });
+const get = (url: string, timeout = TIMEOUT) => fetch(url, { signal: AbortSignal.timeout(timeout), headers: { accept: '*/*' } });
 
 const unescape = (s: string) =>
   s
@@ -55,7 +55,7 @@ async function ndl(w: Wanted): Promise<Lookup> {
   const search = async (withAuthor: boolean) => {
     const q = new URLSearchParams({ title: mainTitle(w.title), mediatype: 'books', cnt: '20' });
     if (withAuthor) q.set('creator', w.author);
-    const r = await get(`https://ndlsearch.ndl.go.jp/api/opensearch?${q}`);
+    const r = await get(`https://ndlsearch.ndl.go.jp/api/opensearch?${q}`, 15_000);
     if (!r.ok) throw new Error(`ndl ${r.status}`);
     return parseNdl(await r.text()).filter((h) => h.isbn && sameTitle(w.title, h.title) && sameAuthor(w.author, h.authors));
   };
@@ -156,9 +156,24 @@ export async function verifyBooks(
   excludeIsbn: string[],
   onFound: () => void,
 ): Promise<{ books: VerifiedBook[]; down: boolean; why?: string }> {
+  // 国会図書館には一度に3件まで。続けてつながらなければ、残りは聞かない
+  const waiting = [...wanted.keys()];
+  const fromNdl: Lookup[] = [];
+  let misses = 0;
+  const ndlDone = Promise.all(
+    [0, 1, 2].map(async () => {
+      for (let k = waiting.shift(); k !== undefined; k = waiting.shift()) {
+        fromNdl[k] = misses >= 3 ? { hits: [], down: true, why: 'ndl skipped' } : await ndl(wanted[k]);
+        misses = fromNdl[k].down ? misses + 1 : 0;
+      }
+    }),
+  );
   const looked = await Promise.all(
-    wanted.map(async (w) => {
-      const [n, g] = await Promise.all([ndl(w), google(w)]);
+    wanted.map(async (w, k) => {
+      const g = await google(w);
+      // Googleで見つかれば、国会図書館は待たない
+      if (!g.hits.length) await ndlDone;
+      const n: Lookup = fromNdl[k] ?? { hits: [], down: false };
       const hits = [...n.hits, ...g.hits].filter((h) => !excludeIsbn.includes(h.isbn));
       if (hits.length) onFound();
       return { w, hits, down: n.down && g.down, why: [n.why, g.why].filter(Boolean).join(', ') };

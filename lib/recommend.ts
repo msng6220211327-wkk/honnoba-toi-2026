@@ -30,8 +30,8 @@ export async function recommend(
     );
     tried.push(...wanted.map((w) => w.title));
     onProgress({ stage: 'verify', found });
-    const { books, down } = await verify(wanted.slice(0, 12), excludeIsbn, () => onProgress({ stage: 'verify', found: ++found }));
-    if (down && !pool.size) throw new AppError('BOOK_SOURCE');
+    const { books, down, why } = await verify(wanted.slice(0, 12), excludeIsbn, () => onProgress({ stage: 'verify', found: ++found }));
+    if (down && !pool.size) throw new AppError('BOOK_SOURCE', why);
     books.forEach((b) => pool.set(b.id, b));
   }
   if (!pool.size) throw new AppError('BOOK_NONE');

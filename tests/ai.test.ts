@@ -13,6 +13,7 @@ const server = createServer(async (req, res) => {
   for await (const c of req) raw += c;
   sent.push({ model: req.url!.match(/models\/([^:]+):/)![1], body: JSON.parse(raw) });
   const r = replies.length > 1 ? replies.shift()! : replies[0];
+  if (r.status === 1) return; // 返事をしないまま固まる
   if (!r.status) return void req.socket.destroy();
   if (req.url!.includes('alt=sse') && r.status === 200) {
     // 1文字ずつではなく、3つに割って流す
@@ -37,12 +38,13 @@ before(async () => {
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
   process.env.GEMINI_API_KEY = 'test';
   process.env.GEMINI_WAIT_MS = '10';
+  process.env.GEMINI_HEDGE_MS = '150';
   process.env.GOOGLE_GEMINI_BASE_URL = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   ({ ask } = await import('../lib/ai.ts'));
   tasks = await import('../lib/tasks.ts');
 });
 beforeEach(() => { sent = []; });
-after(() => server.close());
+after(() => { server.closeAllConnections(); server.close(); });
 
 test('決めた形を伝えて、その形で受け取る', async () => {
   replies = [ok(v)];
@@ -111,4 +113,12 @@ test('全モデルが混雑していても、もう一巡して返事をもら�
   replies = [busy];
   await assert.rejects(ask(tasks.nextTask(d)), { code: 'RATE', detail: 'status 503' });
   assert.equal(sent.length, 6);
+});
+
+test('固まったモデルを待たずに、次のモデルの返事を使う', async () => {
+  replies = [{ status: 1, body: null }, ok(v)];
+  const t = Date.now();
+  assert.deepEqual(await ask(tasks.nextTask(d)), v);
+  assert.ok(Date.now() - t < 2000);
+  assert.deepEqual(sent.map((s) => s.model), ['gemini-3.8-flash', 'gemini-3.5-flash-lite']);
 });

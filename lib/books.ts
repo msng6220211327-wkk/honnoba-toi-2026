@@ -5,7 +5,8 @@ import type { VerifiedBook } from './types.ts';
 type Wanted = { title: string; author: string; isbn: string; angle: string };
 type Hit = Omit<VerifiedBook, 'id' | 'angle' | 'sources' | 'covers'> & { cover: string } & { link: string; label: string };
 /** down = データベースにつながらなかった。none = つながったが見つからなかった */
-type Lookup = { hits: Hit[]; down: boolean };
+type Lookup = { hits: Hit[]; down: boolean; why?: string };
+const failed = (e: unknown): Lookup => ({ hits: [], down: true, why: /^\w+ \d+$/.test((e as Error).message) ? (e as Error).message : (e as Error).name });
 
 const TIMEOUT = 9000;
 const get = (url: string) => fetch(url, { signal: AbortSignal.timeout(TIMEOUT), headers: { accept: '*/*' } });
@@ -61,8 +62,8 @@ async function ndl(w: Wanted): Promise<Lookup> {
   try {
     const first = await search(true);
     return { hits: first.length ? first : await search(false), down: false };
-  } catch {
-    return { hits: [], down: true };
+  } catch (e) {
+    return failed(e);
   }
 }
 
@@ -105,8 +106,8 @@ async function google(w: Wanted): Promise<Lookup> {
       ];
     });
     return { hits, down: false };
-  } catch {
-    return { hits: [], down: true };
+  } catch (e) {
+    return failed(e);
   }
 }
 
@@ -154,13 +155,13 @@ export async function verifyBooks(
   wanted: Wanted[],
   excludeIsbn: string[],
   onFound: () => void,
-): Promise<{ books: VerifiedBook[]; down: boolean }> {
+): Promise<{ books: VerifiedBook[]; down: boolean; why?: string }> {
   const looked = await Promise.all(
     wanted.map(async (w) => {
       const [n, g] = await Promise.all([ndl(w), google(w)]);
       const hits = [...n.hits, ...g.hits].filter((h) => !excludeIsbn.includes(h.isbn));
       if (hits.length) onFound();
-      return { w, hits, down: n.down && g.down };
+      return { w, hits, down: n.down && g.down, why: [n.why, g.why].filter(Boolean).join(', ') };
     }),
   );
   const hints = wanted.map((w) => toIsbn13(w.isbn)).filter((x) => x && !excludeIsbn.includes(x));
@@ -198,5 +199,5 @@ export async function verifyBooks(
       ],
     });
   }
-  return { books: [...books.values()], down: !books.size && looked.length > 0 && looked.every((l) => l.down) };
+  return { books: [...books.values()], down: !books.size && looked.length > 0 && looked.every((l) => l.down), why: looked[0]?.why };
 }

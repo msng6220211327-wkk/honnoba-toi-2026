@@ -104,7 +104,7 @@ export function App({ api, env }: { api: Api; env: ShareEnv }) {
   const [s, setS] = useState<State>(EMPTY);
   const [ready, setReady] = useState(false);
   const [leaving, setLeaving] = useState(false);
-  const [error, setError] = useState<{ code: ErrorCode; retry: () => void; back: () => void } | null>(null);
+  const [error, setError] = useState<{ code: ErrorCode; detail?: string; retry: () => void; back: () => void } | null>(null);
   const [progress, setProgress] = useState<BooksProgress>({ stage: 'search', found: 0 });
   const run = useRef(0);
   const timer = useRef(0);
@@ -152,6 +152,7 @@ export function App({ api, env }: { api: Api; env: ShareEnv }) {
         if (id !== run.current) return;
         setError({
           code: e instanceof AppError ? e.code : 'AI',
+          detail: e instanceof AppError ? e.detail : 'app',
           retry: () => void call(wait, back, job, done),
           back: () => {
             setError(null);
@@ -191,7 +192,11 @@ export function App({ api, env }: { api: Api; env: ShareEnv }) {
       if (id !== run.current) return;
       // 途中まで届いていれば、その分で続けられる
       if (last.length) return show(last, true);
-      setError({ code: e instanceof AppError ? e.code : 'AI', retry: () => void analyze(pasted), back: () => { setError(null); go({ screen: 'paste' }); } });
+      const code = e instanceof AppError ? e.code : 'AI';
+      const detail = e instanceof AppError ? e.detail : 'app';
+      // AIの返事を使えなくても、本人の文章から手がかりのある文を出して先へ進めるようにする
+      if (code === 'AI') return go({ screen: 'candidates', extraction: { candidates: rank(lines).slice(0, 4).map((question) => ({ question, basis: '' })), done: true, plain: detail || 'unknown' } });
+      setError({ code, detail, retry: () => void analyze(pasted), back: () => { setError(null); go({ screen: 'paste' }); } });
     }
   };
 
@@ -416,6 +421,7 @@ export function App({ api, env }: { api: Api; env: ShareEnv }) {
           <div>
             <h2 id="oops-t">{ERRORS[error.code].title}</h2>
             <p id="oops-b">{ERRORS[error.code].body}</p>
+            {error.detail && <p className="why">原因の記号: {error.detail}</p>}
             {!['INPUT', 'REFUSED'].includes(error.code) && (
               <button type="button" className="go" autoFocus onClick={error.retry}>
                 もう一度試す
@@ -601,7 +607,14 @@ function Candidates({ data, seed, pick, again }: { data: Extraction; seed: Seed;
   return (
     <div className="fill">
       <Title text={'いま、いちばん\n気になるのは？'} />
-      <Rise i={3} className="lead">AIの読み取りなので、まちがいもあります。しっくりくるものだけ選んでください。</Rise>
+      {data.plain ? (
+        <>
+          <Rise i={3} className="lead">AIの読み取りがうまくいかなかったので、文章からそのまま抜き出しました。近いものを選ぶか、自分の言葉で書いてください。</Rise>
+          <p className="why">原因の記号: {data.plain}</p>
+        </>
+      ) : (
+        <Rise i={3} className="lead">AIの読み取りなので、まちがいもあります。しっくりくるものだけ選んでください。</Rise>
+      )}
       <div className="cands">
         {list.map((c, k) => (
           <button key={k} type="button" className="cand rise" style={{ '--i': k ? 0 : 4 } as React.CSSProperties} aria-pressed={at === k} onClick={() => { setAt(at === k ? -1 : k); setOwn(''); }}>

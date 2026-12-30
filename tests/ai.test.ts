@@ -13,6 +13,7 @@ const server = createServer(async (req, res) => {
   for await (const c of req) raw += c;
   sent.push({ model: req.url!.match(/models\/([^:]+):/)![1], body: JSON.parse(raw) });
   const r = replies.length > 1 ? replies.shift()! : replies[0];
+  if (!r.status) return void req.socket.destroy();
   if (req.url!.includes('alt=sse') && r.status === 200) {
     // 1文字ずつではなく、3つに割って流す
     const c = (r.body as any).candidates[0];
@@ -92,4 +93,10 @@ test('考える深さの指定を受けつけないモデルでは、指定な�
   assert.deepEqual(await ask(tasks.nextTask(d)), v);
   assert.equal(sent[1].body.generationConfig.thinkingConfig, undefined);
   assert.equal(sent[1].model, 'gemini-3.8-flash');
+});
+
+test('通信が途中で切れたら、次のモデルで試す', async () => {
+  replies = [{ status: 0, body: null }, ok(v)];
+  assert.deepEqual(await ask(tasks.nextTask(d)), v);
+  assert.equal(sent.at(-1)!.model, 'gemini-3.5-flash-lite');
 });

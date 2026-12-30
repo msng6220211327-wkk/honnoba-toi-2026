@@ -19,6 +19,7 @@ export async function ask<S extends z.ZodType>(task: Task<S>, onText?: (text: st
   client ??= new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY, httpOptions: { timeout: 90_000 } });
   const { $schema: _, ...schema } = z.toJSONSchema(task.schema);
   let last: 'RATE' | 'CONFIG' | 'AI' = 'AI';
+  let detail = '';
   for (const model of MODELS) {
     let thinking = true;
     for (let attempt = 0; attempt < 2; attempt++) {
@@ -49,7 +50,9 @@ export async function ask<S extends z.ZodType>(task: Task<S>, onText?: (text: st
           }
         else take(await client.models.generateContent(request));
         if (blocked || BLOCKED.includes(reason)) throw new AppError('REFUSED');
+        detail = `finish ${reason ?? 'none'}`;
         if (reason !== FinishReason.STOP) continue; // 途中で切れた
+        detail = 'format';
         const parsed = task.schema.safeParse(JSON.parse(text));
         if (parsed.success) return parsed.data;
       } catch (e) {
@@ -57,10 +60,14 @@ export async function ask<S extends z.ZodType>(task: Task<S>, onText?: (text: st
         if (e instanceof SyntaxError) continue;
         if (!(e instanceof ApiError)) {
           console.error('[ai] 想定外のエラー', model, (e as Error)?.name);
-          throw new AppError('AI');
+          // 通信が途中で切れたときなど。次のモデルで試す
+          last = 'AI';
+          detail = (e as Error)?.name ?? 'unknown';
+          break;
         }
+        detail = `status ${e.status}`;
         console.error('[ai]', model, e.status);
-        if ([401, 403].includes(e.status) || (e.status === 400 && /api.?key/i.test(e.message))) throw new AppError('CONFIG');
+        if ([401, 403].includes(e.status) || (e.status === 400 && /api.?key/i.test(e.message))) throw new AppError('CONFIG', detail);
         // 考える深さの指定を受けつけないモデルなら、指定なしでやり直す
         if (e.status === 400 && thinking) {
           thinking = false;
@@ -68,10 +75,9 @@ export async function ask<S extends z.ZodType>(task: Task<S>, onText?: (text: st
         }
         // 上限(429)、混雑(5xx)、使えないモデル名(404)なら、次のモデルで試す
         last = e.status === 429 ? 'RATE' : e.status === 404 ? 'CONFIG' : 'AI';
-        if (e.status === 400) throw new AppError('AI');
         break;
       }
     }
   }
-  throw new AppError(last);
+  throw new AppError(last, detail);
 }

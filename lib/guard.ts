@@ -14,6 +14,8 @@ const STATUS: Record<ErrorCode, number> = {
   RATE: 429, INPUT: 400, CONFIG: 503, AI: 502, REFUSED: 422, BOOK_SOURCE: 502, BOOK_NONE: 404, NETWORK: 502,
 };
 
+const detailOf = (e: unknown) => (e instanceof AppError ? e.detail : 'server');
+
 export const codeOf = (e: unknown): ErrorCode => {
   if (e instanceof AppError) return e.code;
   console.error('[api] 想定外のエラー', (e as Error)?.name);
@@ -21,7 +23,7 @@ export const codeOf = (e: unknown): ErrorCode => {
 };
 export const fail = (e: unknown) => {
   const error = codeOf(e);
-  return Response.json({ error }, { status: STATUS[error], headers: { 'cache-control': 'no-store' } });
+  return Response.json({ error, detail: detailOf(e) }, { status: STATUS[error], headers: { 'cache-control': 'no-store' } });
 };
 
 /* 1つのIPから10分間に受け付ける回数。サーバーのメモリ内だけで数える簡易版 */
@@ -79,7 +81,7 @@ export function ndjson(job: (send: (v: unknown) => void) => Promise<void>) {
           /* 利用者がページを閉じた */
         }
       };
-      await job(send).catch((e) => send({ error: codeOf(e) }));
+      await job(send).catch((e) => send({ error: codeOf(e), detail: detailOf(e) }));
       try {
         c.close();
       } catch {

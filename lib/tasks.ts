@@ -46,7 +46,7 @@ export const extraction = z.object({
     .array(
       z.object({
         text: z.string().describe('心に残っていそうなこと。「〜こと」で終わる30字以内の具体的な言葉。問いの形にしない'),
-        lines: z.array(z.number().int()).describe('手がかりにした文の番号。1つか2つ'),
+        lines: z.array(z.coerce.number()).describe('手がかりにした文の番号。1つか2つ'),
       }),
     )
     .describe('いちばん心に残っていそうなものから順に4つ。互いに方向を変える。一年の振り返りとして読めない文章なら空'),

@@ -42,7 +42,7 @@ export function finished(text: string, count: number): { text: string; lines: nu
     try {
       const v = JSON.parse(m) as { text?: unknown; lines?: unknown };
       if (typeof v.text !== 'string' || !v.text.trim() || !Array.isArray(v.lines)) return [];
-      return [{ text: v.text.trim(), lines: v.lines.filter((n): n is number => Number.isInteger(n) && n >= 1 && n <= count).slice(0, 2) }];
+      return [{ text: v.text.trim(), lines: v.lines.map(Number).filter((n) => Number.isInteger(n) && n >= 1 && n <= count).slice(0, 2) }];
     } catch {
       return [];
     }

@@ -121,6 +121,7 @@ summary { cursor: pointer; min-height: 48px; padding: 12px 20px; font-weight: 70
 @keyframes meadow { from { transform: translate(-50%, 100%); } }
 .intro-3 { justify-content: flex-end; padding-bottom: calc(9vh + env(safe-area-inset-bottom)); }
 .wait { justify-content: flex-end; padding-bottom: 12vh; }
+.why { font-size: 12px; opacity: 0.7; }
 .pick { min-height: 7.6em; font-size: 17px; line-height: 1.9; font-weight: 700; animation: rise 0.45s var(--ease) both; }
 .pick mark { color: var(--ink); background: linear-gradient(#f5e929, #f5e929) no-repeat 0 0 / 100% 100%; box-decoration-break: clone; -webkit-box-decoration-break: clone; padding: 3px 8px; border-radius: 6px; animation: marker 0.8s var(--ease) both; }
 @keyframes marker { from { background-size: 0 100%; color: #fff; } }

@@ -15,8 +15,7 @@ import { AppError } from '../lib/types.ts';
 import type { Api, VerifiedBook } from '../lib/types.ts';
 
 type Sample = {
-  (input: string, opts?: { onText?: (e: { text: string }) => void }): Promise<{ text: string }>;
-  json(input: string, opts?: { webSearch?: boolean }): Promise<unknown>;
+  json(input: string, opts?: { webSearch?: boolean; cache?: boolean; onText?: (e: { text: string }) => void }): Promise<unknown>;
   limits(): Promise<{ webSearch?: boolean }>;
 };
 type Downloads = { save(f: { filename: string; data: Blob }): Promise<unknown> };
@@ -29,27 +28,35 @@ declare global {
 const use = async <T,>(name: string) => ((await window.claude?.use(name).catch(() => null)) ?? null) as T | null;
 const sampling = use<Sample>('sample');
 
-const streamed = async (sample: Sample, prompt: string, onText: (text: string) => void): Promise<unknown> => {
-  const { text } = await sample(prompt, { onText: (e) => onText(e.text) });
-  return JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1));
+/** 失敗の記号を、画面に出す説明に対応させる */
+const failure = (e: unknown) => {
+  const code = String((e as { code?: string })?.code ?? (e as Error)?.name ?? 'unknown');
+  if (code === 'rate_limited') return new AppError('RATE', code);
+  if (code === 'refused') return new AppError('REFUSED', code);
+  if (['not_granted', 'sampling_disabled', 'not_declared', 'session_expired', 'capability_disabled', 'capability_removed'].includes(code)) return new AppError('CONFIG', code);
+  return new AppError('AI', code);
 };
 
 async function call<S extends z.ZodType>(prompt: string, schema: S, webSearch = false, onText?: (text: string) => void): Promise<z.infer<S>> {
   const sample = await sampling;
   if (!sample) throw new AppError('CONFIG');
   const text = `${prompt}\n\n次のJSON Schemaに合うJSONだけを返してください。\n${JSON.stringify(z.toJSONSchema(schema))}`;
+  const keys = Object.keys((schema as unknown as z.ZodObject).shape);
+  let last = new AppError('AI', 'format');
   for (let i = 0; i < 2; i++) {
     try {
-      const r = schema.safeParse(onText ? await streamed(sample, text, onText) : await sample.json(text, webSearch ? { webSearch: true } : undefined));
+      // 読めない返事が使い回されると何度やり直しても同じ結果になるので、毎回新しく聞く
+      const v = await sample.json(text, { cache: false, ...(webSearch ? { webSearch: true } : {}), ...(onText ? { onText: (e: { text: string }) => onText(e.text) } : {}) });
+      const r = schema.safeParse(Array.isArray(v) && keys.length === 1 ? { [keys[0]]: v } : v);
       if (r.success) return r.data;
+      last = new AppError('AI', 'format');
     } catch (e) {
-      const code = (e as { code?: string })?.code ?? '';
-      if (code === 'rate_limited') throw new AppError('RATE');
-      if (code === 'not_granted') throw new AppError('CONFIG');
-      if (i) throw new AppError('AI');
+      last = failure(e);
+      // やり直して変わる見込みがあるのは、形がくずれたときと一時的な不調だけ
+      if (!['invalid_json', 'upstream_error'].includes(last.detail)) throw last;
     }
   }
-  throw new AppError('AI');
+  throw last;
 }
 
 const ask = <S extends z.ZodType>(t: Task<S>) => call(`${t.system}\n\n${t.user}`, t.schema);

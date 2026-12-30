@@ -16,7 +16,8 @@ export type Dialogue = { seed: Seed; turns: Turn[] };
 
 /** basis は貼り付けた文章からの抜き書き。done になるまで候補が増えていく */
 export type Candidate = { question: string; basis: string };
-export type Extraction = { candidates: Candidate[]; done: boolean };
+/** plain は、AIを使えず文章からそのまま抜き出したときの原因の記号 */
+export type Extraction = { candidates: Candidate[]; done: boolean; plain?: string };
 export type Found = z.infer<typeof extraction>['candidates'];
 export type NextStep = z.infer<typeof nextStep>;
 export type Echoed = z.infer<typeof echo>;
@@ -59,8 +60,11 @@ export type ErrorCode = 'RATE' | 'INPUT' | 'CONFIG' | 'AI' | 'REFUSED' | 'BOOK_S
 
 export class AppError extends Error {
   code: ErrorCode;
-  constructor(code: ErrorCode) {
+  /** 原因を調べるための短い記号。会話の内容は入れない */
+  detail: string;
+  constructor(code: ErrorCode, detail = '') {
     super(code);
     this.code = code;
+    this.detail = detail;
   }
 }

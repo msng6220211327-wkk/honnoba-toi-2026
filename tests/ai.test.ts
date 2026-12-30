@@ -1,76 +1,70 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { after, before, test } from 'node:test';
 import type { AddressInfo } from 'node:net';
+import { after, before, beforeEach, test } from 'node:test';
 import type { Dialogue } from '../lib/types.ts';
 
-/** OpenAIのかわりに、決めた応答を返すサーバー */
-let reply: { status: number; body: unknown } = { status: 200, body: {} };
-let sent: Record<string, any> = {};
-let calls = 0;
+/** Geminiのかわりに、決めた応答を順に返すサーバー。最後の応答はくり返す */
+type Reply = { status: number; body: unknown };
+let replies: Reply[] = [];
+let sent: { model: string; body: any }[] = [];
 const server = createServer(async (req, res) => {
   let raw = '';
   for await (const c of req) raw += c;
-  sent = JSON.parse(raw);
-  calls++;
-  res.writeHead(reply.status, { 'content-type': 'application/json', 'x-should-retry': 'false' });
-  res.end(JSON.stringify(reply.body));
+  sent.push({ model: req.url!.match(/models\/([^:]+):/)![1], body: JSON.parse(raw) });
+  const r = replies.length > 1 ? replies.shift()! : replies[0];
+  res.writeHead(r.status, { 'content-type': 'application/json' });
+  res.end(JSON.stringify(r.body));
 });
-const message = (content: unknown[], status = 'completed', reason?: string) => ({
-  status: 200,
-  body: { id: 'r', object: 'response', status, incomplete_details: reason ? { reason } : null, output: [{ type: 'reasoning', id: 'x', summary: [] }, { type: 'message', id: 'm', role: 'assistant', status, content }] },
-});
-const text = (v: unknown) => [{ type: 'output_text', annotations: [], text: typeof v === 'string' ? v : JSON.stringify(v) }];
+const ok = (v: unknown, finishReason = 'STOP'): Reply => ({ status: 200, body: { candidates: [{ finishReason, content: { role: 'model', parts: [{ text: typeof v === 'string' ? v : JSON.stringify(v) }] } }] } });
+const err = (code: number, status: string, message = 'm'): Reply => ({ status: code, body: { error: { code, status, message } } });
 
 let ask: typeof import('../lib/ai.ts').ask;
 let tasks: typeof import('../lib/tasks.ts');
 const d: Dialogue = { seed: null, turns: [{ question: 'q', options: ['a'], selected: ['a'], note: '' }] };
+const v = { ready: false, question: 'どんな場面？', options: ['朝', '夜'], care: false };
 before(async () => {
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
-  process.env.OPENAI_API_KEY = 'test';
-  process.env.OPENAI_BASE_URL = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`;
+  process.env.GEMINI_API_KEY = 'test';
+  process.env.GOOGLE_GEMINI_BASE_URL = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   ({ ask } = await import('../lib/ai.ts'));
   tasks = await import('../lib/tasks.ts');
 });
+beforeEach(() => { sent = []; });
 after(() => server.close());
 
-test('決めた形で受け取り、OpenAIに応答を保存させない', async () => {
-  const v = { ready: false, question: 'どんな場面？', options: ['朝', '夜'], care: false };
-  reply = message(text(v));
+test('決めた形を伝えて、その形で受け取る', async () => {
+  replies = [ok(v)];
   assert.deepEqual(await ask(tasks.nextTask(d)), v);
-  assert.equal(sent.store, false);
-  assert.equal(sent.text.format.type, 'json_schema');
-  assert.equal(sent.text.format.strict, true);
+  const c = sent[0].body.generationConfig;
+  assert.equal(c.responseMimeType, 'application/json');
+  assert.deepEqual(Object.keys(c.responseJsonSchema.properties), ['ready', 'question', 'options', 'care']);
+  assert.equal(c.thinkingConfig.thinkingLevel, 'LOW');
 });
 
-test('すべての指示の形が、OpenAIの厳密な形式の条件を満たす', async () => {
-  const strict = (s: any, at: string): void => {
-    if (s.type === 'object') {
-      assert.equal(s.additionalProperties, false, at);
-      assert.deepEqual([...s.required].sort(), Object.keys(s.properties).sort(), at);
-      for (const [k, p] of Object.entries(s.properties)) strict(p, `${at}.${k}`);
-    }
-    if (s.items) strict(s.items, `${at}[]`);
-  };
-  reply = message([{ type: 'refusal', refusal: 'x' }]);
-  const input = { dialogue: d, exclude: [] };
-  for (const t of [tasks.extractTask('t'), tasks.nextTask(d), tasks.echoTask(d), tasks.bookCandidatesTask(input, []), tasks.bookPicksTask(input, [])]) {
-    await assert.rejects(ask(t as never), { code: 'REFUSED' });
-    strict(sent.text.format.schema, 'root');
+test('無料枠の上限や混雑では、次のモデルに切り替える', async () => {
+  for (const e of [err(429, 'RESOURCE_EXHAUSTED'), err(503, 'UNAVAILABLE'), err(404, 'NOT_FOUND')]) {
+    sent = [];
+    replies = [e, ok(v)];
+    assert.deepEqual(await ask(tasks.nextTask(d)), v);
+    assert.deepEqual(sent.map((s) => s.model), ['gemini-3.8-flash', 'gemini-3.5-flash-lite']);
   }
 });
 
-test('途中で切れたら1回だけやり直し、だめならエラーにする', async () => {
-  reply = message(text('{"ready":'), 'incomplete', 'max_output_tokens');
-  calls = 0;
-  await assert.rejects(ask(tasks.nextTask(d)), { code: 'AI' });
-  assert.equal(calls, 2);
+test('すべて上限なら混雑、キーの誤りは設定の問題として伝える', async () => {
+  replies = [err(429, 'RESOURCE_EXHAUSTED')];
+  await assert.rejects(ask(tasks.nextTask(d)), { code: 'RATE' });
+  for (const e of [err(400, 'INVALID_ARGUMENT', 'API key not valid.'), err(403, 'PERMISSION_DENIED')]) {
+    replies = [e];
+    await assert.rejects(ask(tasks.nextTask(d)), { code: 'CONFIG' });
+  }
 });
 
-test('残高不足とキーの誤りは設定の問題、混雑は混雑として伝える', async () => {
-  const err = (status: number, code: string) => ({ status, body: { error: { message: 'm', type: 't', code } } });
-  for (const [r, code] of [[err(429, 'insufficient_quota'), 'CONFIG'], [err(401, 'invalid_api_key'), 'CONFIG'], [err(404, 'model_not_found'), 'CONFIG'], [err(429, 'rate_limit_exceeded'), 'RATE'], [err(500, 'server_error'), 'AI']] as const) {
-    reply = r;
-    await assert.rejects(ask(tasks.nextTask(d)), { code });
-  }
+test('途中で切れた返事はやり直し、安全フィルタで止まったら知らせる', async () => {
+  replies = [ok('{"ready":', 'MAX_TOKENS'), ok(v)];
+  assert.deepEqual(await ask(tasks.nextTask(d)), v);
+  replies = [ok('', 'SAFETY')];
+  await assert.rejects(ask(tasks.nextTask(d)), { code: 'REFUSED' });
+  replies = [{ status: 200, body: { promptFeedback: { blockReason: 'SAFETY' } } }];
+  await assert.rejects(ask(tasks.nextTask(d)), { code: 'REFUSED' });
 });

@@ -9,6 +9,8 @@ import { Icon, Rise, Title } from './ui.tsx';
 export type ShareEnv = {
   /** 言葉の送り先として画面に出す名前 */
   ai: string;
+  /** 送った内容の使われ方で、先に伝えておくこと */
+  aiNote: string;
   asset: string;
   siteUrl: string;
   shelfUrl: string;

@@ -1,47 +1,54 @@
-import OpenAI from 'openai';
-import { zodTextFormat } from 'openai/helpers/zod';
-import type * as z from 'zod';
+import { ApiError, FinishReason, GoogleGenAI, ThinkingLevel } from '@google/genai';
+import * as z from 'zod';
 import type { Task } from './tasks.ts';
 import { AppError } from './types.ts';
 
-const MODEL = process.env.OPENAI_MODEL || 'gpt-6.1-terra';
-let client: OpenAI | undefined;
+/** 無料枠の回数制限はモデルごとに数えられるので、上限に達したら次のモデルを使う */
+const MODELS = (process.env.GEMINI_MODELS || 'gemini-3.8-flash,gemini-3.5-flash-lite').split(',').map((m) => m.trim()).filter(Boolean);
+const EFFORT = { low: ThinkingLevel.LOW, medium: ThinkingLevel.MEDIUM };
+const BLOCKED: (FinishReason | undefined)[] = [FinishReason.SAFETY, FinishReason.PROHIBITED_CONTENT, FinishReason.BLOCKLIST, FinishReason.SPII];
+let client: GoogleGenAI | undefined;
 
 /** 決めた形のJSONで返してもらう。会話の内容はログに出さない */
 export async function ask<S extends z.ZodType>(task: Task<S>): Promise<z.infer<S>> {
-  if (!process.env.OPENAI_API_KEY) throw new AppError('CONFIG');
-  client ??= new OpenAI({ timeout: 90_000 });
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      const res = await client.responses.create({
-        model: MODEL,
-        instructions: task.system,
-        input: task.user,
-        reasoning: { effort: task.effort },
-        max_output_tokens: 16000,
-        text: { format: zodTextFormat(task.schema, 'result') },
-        // 応答をOpenAIの管理画面に残さない(不正利用の監視ログは別に最大30日残る)
-        store: false,
-      });
-      const parts = res.output.flatMap((o) => (o.type === 'message' ? o.content : []));
-      if (parts.some((p) => p.type === 'refusal') || res.incomplete_details?.reason === 'content_filter') throw new AppError('REFUSED');
-      if (res.status !== 'completed') continue; // 途中で切れた
-      const text = parts.map((p) => (p.type === 'output_text' ? p.text : '')).join('');
-      const parsed = task.schema.safeParse(JSON.parse(text));
-      if (parsed.success) return parsed.data;
-    } catch (e) {
-      if (e instanceof AppError) throw e;
-      if (e instanceof SyntaxError) continue;
-      if (!(e instanceof OpenAI.APIError)) {
-        console.error('[ai] 想定外のエラー', (e as Error)?.name);
-        throw new AppError('AI');
+  if (!process.env.GEMINI_API_KEY) throw new AppError('CONFIG');
+  client ??= new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY, httpOptions: { timeout: 90_000 } });
+  const { $schema: _, ...schema } = z.toJSONSchema(task.schema);
+  let last: 'RATE' | 'CONFIG' | 'AI' = 'AI';
+  for (const model of MODELS) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const res = await client.models.generateContent({
+          model,
+          contents: task.user,
+          config: {
+            systemInstruction: task.system,
+            responseMimeType: 'application/json',
+            responseJsonSchema: schema,
+            maxOutputTokens: 16000,
+            thinkingConfig: { thinkingLevel: EFFORT[task.effort] },
+          },
+        });
+        const reason = res.candidates?.[0]?.finishReason;
+        if (res.promptFeedback?.blockReason || BLOCKED.includes(reason)) throw new AppError('REFUSED');
+        if (reason !== FinishReason.STOP) continue; // 途中で切れた
+        const parsed = task.schema.safeParse(JSON.parse(res.text ?? ''));
+        if (parsed.success) return parsed.data;
+      } catch (e) {
+        if (e instanceof AppError) throw e;
+        if (e instanceof SyntaxError) continue;
+        if (!(e instanceof ApiError)) {
+          console.error('[ai] 想定外のエラー', model, (e as Error)?.name);
+          throw new AppError('AI');
+        }
+        console.error('[ai]', model, e.status);
+        if ([401, 403].includes(e.status) || (e.status === 400 && /api.?key/i.test(e.message))) throw new AppError('CONFIG');
+        // 上限(429)、混雑(5xx)、使えないモデル名(404)なら、次のモデルで試す
+        last = e.status === 429 ? 'RATE' : e.status === 404 ? 'CONFIG' : 'AI';
+        if (e.status === 400) throw new AppError('AI');
+        break;
       }
-      console.error('[ai]', e.status, e.code, e.requestID);
-      // キーの誤り、残高不足、使えないモデル名は、待っても直らない
-      if ([401, 403, 404].includes(e.status ?? 0) || e.code === 'insufficient_quota') throw new AppError('CONFIG');
-      if (e.status === 429) throw new AppError('RATE');
-      throw new AppError('AI');
     }
   }
-  throw new AppError('AI');
+  throw new AppError(last);
 }

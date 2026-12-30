@@ -100,6 +100,7 @@ const api: Api = {
 
 const env: ShareEnv = {
   ai: 'Anthropic社のClaude',
+  aiNote: '',
   asset: './img/',
   siteUrl: 'https://www.honnoba.jp/',
   shelfUrl: 'https://kamiyama.honnoba.jp/search',

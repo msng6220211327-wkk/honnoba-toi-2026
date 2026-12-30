@@ -6,6 +6,7 @@ import { createRoot } from 'react-dom/client';
 import * as z from 'zod';
 import { App } from '../components/App.tsx';
 import type { ShareEnv } from '../components/Share.tsx';
+import { finished } from '../lib/lines.ts';
 import { sameTitle, toIsbn13 } from '../lib/match.ts';
 import { recommend } from '../lib/recommend.ts';
 import * as tasks from '../lib/tasks.ts';
@@ -14,6 +15,7 @@ import { AppError } from '../lib/types.ts';
 import type { Api, VerifiedBook } from '../lib/types.ts';
 
 type Sample = {
+  (input: string, opts?: { onText?: (e: { text: string }) => void }): Promise<{ text: string }>;
   json(input: string, opts?: { webSearch?: boolean }): Promise<unknown>;
   limits(): Promise<{ webSearch?: boolean }>;
 };
@@ -27,13 +29,18 @@ declare global {
 const use = async <T,>(name: string) => ((await window.claude?.use(name).catch(() => null)) ?? null) as T | null;
 const sampling = use<Sample>('sample');
 
-async function call<S extends z.ZodType>(prompt: string, schema: S, webSearch = false): Promise<z.infer<S>> {
+const streamed = async (sample: Sample, prompt: string, onText: (text: string) => void): Promise<unknown> => {
+  const { text } = await sample(prompt, { onText: (e) => onText(e.text) });
+  return JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1));
+};
+
+async function call<S extends z.ZodType>(prompt: string, schema: S, webSearch = false, onText?: (text: string) => void): Promise<z.infer<S>> {
   const sample = await sampling;
   if (!sample) throw new AppError('CONFIG');
   const text = `${prompt}\n\n次のJSON Schemaに合うJSONだけを返してください。\n${JSON.stringify(z.toJSONSchema(schema))}`;
   for (let i = 0; i < 2; i++) {
     try {
-      const r = schema.safeParse(await sample.json(text, webSearch ? { webSearch: true } : undefined));
+      const r = schema.safeParse(onText ? await streamed(sample, text, onText) : await sample.json(text, webSearch ? { webSearch: true } : undefined));
       if (r.success) return r.data;
     } catch (e) {
       const code = (e as { code?: string })?.code ?? '';
@@ -62,7 +69,14 @@ const checked = z.object({
 });
 
 const api: Api = {
-  extract: (text) => ask(tasks.extractTask(text)),
+  async extract(lines, onFound) {
+    const t = tasks.extractTask(lines);
+    const r = await call(`${t.system}\n\n${t.user}`, t.schema, false, (text) => {
+      const found = finished(text, lines.length);
+      if (found.length) onFound(found);
+    });
+    onFound(r.candidates);
+  },
   next: (d) => ask(tasks.nextTask(d)),
   echo: (d, p, f) => ask(tasks.echoTask(d, p, f)),
   books: (input, onProgress) =>

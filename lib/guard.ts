@@ -66,3 +66,26 @@ export const handle =
       return fail(e);
     }
   };
+
+/** 結果を1行ずつ(NDJSON)返す。失敗したら最後の行で伝える */
+export function ndjson(job: (send: (v: unknown) => void) => Promise<void>) {
+  const enc = new TextEncoder();
+  const stream = new ReadableStream({
+    async start(c) {
+      const send = (v: unknown) => {
+        try {
+          c.enqueue(enc.encode(`${JSON.stringify(v)}\n`));
+        } catch {
+          /* 利用者がページを閉じた */
+        }
+      };
+      await job(send).catch((e) => send({ error: codeOf(e) }));
+      try {
+        c.close();
+      } catch {
+        /* すでに閉じている */
+      }
+    },
+  });
+  return new Response(stream, { headers: { 'content-type': 'application/x-ndjson; charset=utf-8', 'cache-control': 'no-store', 'x-accel-buffering': 'no' } });
+}

@@ -9,7 +9,7 @@ export type Task<S extends z.ZodType> = {
   schema: S;
   system: string;
   user: string;
-  effort: 'low' | 'medium';
+  effort: 'minimal' | 'low' | 'medium';
 };
 
 export const MAX_TURNS = 6; // 最初の問い + 深掘り5回
@@ -40,28 +40,27 @@ const story = (d: Dialogue) => ({
 
 /* ---------- A. 生成AIの振り返り文から、心に残っていそうなことを取り出す ---------- */
 
+/** 書く量が待ち時間になるので、短い言葉と文の番号だけを返してもらう */
 export const extraction = z.object({
-  usable: z.boolean().describe('一年の振り返りとして読める文章なら true。無関係な文章や短すぎる場合は false'),
   candidates: z
     .array(
       z.object({
-        question: z.string().describe('心に残っていそうなこと。「〜こと」で終わる35字以内の具体的な言葉。問いの形にしない'),
-        basis: z.string().describe('文章のどこからそう考えたか。60字以内'),
-        kind: z.enum(['書かれていたこと', '推測']).describe('文章に明示されていれば「書かれていたこと」、読み取った仮説なら「推測」'),
+        text: z.string().describe('心に残っていそうなこと。「〜こと」で終わる30字以内の具体的な言葉。問いの形にしない'),
+        lines: z.array(z.number().int()).describe('手がかりにした文の番号。1つか2つ'),
       }),
     )
-    .describe('互いに方向の違う候補を4〜5個。usableがfalseなら空'),
+    .describe('いちばん心に残っていそうなものから順に4つ。互いに方向を変える。一年の振り返りとして読めない文章なら空'),
 });
 
-export const extractTask = (text: string): Task<typeof extraction> => ({
+export const extractTask = (lines: string[]): Task<typeof extraction> => ({
   schema: extraction,
-  effort: 'medium',
+  effort: 'minimal',
   system: VOICE,
-  user: `次は、ユーザーがふだん使っている生成AIに一年を振り返らせ、本人が貼り付けた文章です。
-AIが書いた分析なので、正しい人物像とは限りません。鵜呑みにせず、本人が「これは違う」と選り分けられるように、今年この人の心に残っていそうなことの候補を出してください。
-話題名だけではなく、何にどう引っかかったのか、心が動いたのかまで書きます。離れた話題をつなぐ共通の関心があれば、1つは入れてください。
+  user: `ユーザーがふだん使っているAIに一年を振り返らせ、本人が貼り付けた文章です。文に番号をつけてあります。
+今年この人の心に残っていそうなことを4つ選んでください。本人が「これは違う」と選り分けるための候補です。
+話題名だけにせず、何にどう引っかかったのか、心が動いたのかを短く書きます。離れた2つの文をつなぐものがあれば、1つ入れてください。
 
-${data(text)}`,
+${data(lines.map((l, i) => `${i + 1}: ${l}`))}`,
 });
 
 /* ---------- 深掘り ---------- */

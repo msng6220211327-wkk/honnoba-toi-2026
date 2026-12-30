@@ -1,24 +1,29 @@
 import { ApiError, FinishReason, GoogleGenAI, ThinkingLevel } from '@google/genai';
+import type { GenerateContentResponse } from '@google/genai';
 import * as z from 'zod';
 import type { Task } from './tasks.ts';
 import { AppError } from './types.ts';
 
 /** 無料枠の回数制限はモデルごとに数えられるので、上限に達したら次のモデルを使う */
 const MODELS = (process.env.GEMINI_MODELS || 'gemini-3.8-flash,gemini-3.5-flash-lite').split(',').map((m) => m.trim()).filter(Boolean);
-const EFFORT = { low: ThinkingLevel.LOW, medium: ThinkingLevel.MEDIUM };
+const EFFORT = { minimal: ThinkingLevel.MINIMAL, low: ThinkingLevel.LOW, medium: ThinkingLevel.MEDIUM };
 const BLOCKED: (FinishReason | undefined)[] = [FinishReason.SAFETY, FinishReason.PROHIBITED_CONTENT, FinishReason.BLOCKLIST, FinishReason.SPII];
 let client: GoogleGenAI | undefined;
 
-/** 決めた形のJSONで返してもらう。会話の内容はログに出さない */
-export async function ask<S extends z.ZodType>(task: Task<S>): Promise<z.infer<S>> {
+/**
+ * 決めた形のJSONで返してもらう。会話の内容はログに出さない。
+ * onText を渡すと、書きかけの全文をそのつど受け取れる。
+ */
+export async function ask<S extends z.ZodType>(task: Task<S>, onText?: (text: string) => void): Promise<z.infer<S>> {
   if (!process.env.GEMINI_API_KEY) throw new AppError('CONFIG');
   client ??= new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY, httpOptions: { timeout: 90_000 } });
   const { $schema: _, ...schema } = z.toJSONSchema(task.schema);
   let last: 'RATE' | 'CONFIG' | 'AI' = 'AI';
   for (const model of MODELS) {
+    let thinking = true;
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
-        const res = await client.models.generateContent({
+        const request = {
           model,
           contents: task.user,
           config: {
@@ -26,13 +31,26 @@ export async function ask<S extends z.ZodType>(task: Task<S>): Promise<z.infer<S
             responseMimeType: 'application/json',
             responseJsonSchema: schema,
             maxOutputTokens: 16000,
-            thinkingConfig: { thinkingLevel: EFFORT[task.effort] },
+            ...(thinking ? { thinkingConfig: { thinkingLevel: EFFORT[task.effort] } } : {}),
           },
-        });
-        const reason = res.candidates?.[0]?.finishReason;
-        if (res.promptFeedback?.blockReason || BLOCKED.includes(reason)) throw new AppError('REFUSED');
+        };
+        let text = '';
+        let reason: FinishReason | undefined;
+        let blocked = false;
+        const take = (r: GenerateContentResponse) => {
+          text += r.text ?? '';
+          reason = r.candidates?.[0]?.finishReason ?? reason;
+          blocked ||= !!r.promptFeedback?.blockReason;
+        };
+        if (onText)
+          for await (const part of await client.models.generateContentStream(request)) {
+            take(part);
+            onText(text);
+          }
+        else take(await client.models.generateContent(request));
+        if (blocked || BLOCKED.includes(reason)) throw new AppError('REFUSED');
         if (reason !== FinishReason.STOP) continue; // 途中で切れた
-        const parsed = task.schema.safeParse(JSON.parse(res.text ?? ''));
+        const parsed = task.schema.safeParse(JSON.parse(text));
         if (parsed.success) return parsed.data;
       } catch (e) {
         if (e instanceof AppError) throw e;
@@ -43,6 +61,11 @@ export async function ask<S extends z.ZodType>(task: Task<S>): Promise<z.infer<S
         }
         console.error('[ai]', model, e.status);
         if ([401, 403].includes(e.status) || (e.status === 400 && /api.?key/i.test(e.message))) throw new AppError('CONFIG');
+        // 考える深さの指定を受けつけないモデルなら、指定なしでやり直す
+        if (e.status === 400 && thinking) {
+          thinking = false;
+          continue;
+        }
         // 上限(429)、混雑(5xx)、使えないモデル名(404)なら、次のモデルで試す
         last = e.status === 429 ? 'RATE' : e.status === 404 ? 'CONFIG' : 'AI';
         if (e.status === 400) throw new AppError('AI');

@@ -14,7 +14,10 @@ export type Seed = { question: string; basis: string } | null;
 
 export type Dialogue = { seed: Seed; turns: Turn[] };
 
-export type Extraction = z.infer<typeof extraction>;
+/** basis は貼り付けた文章からの抜き書き。done になるまで候補が増えていく */
+export type Candidate = { question: string; basis: string };
+export type Extraction = { candidates: Candidate[]; done: boolean };
+export type Found = z.infer<typeof extraction>['candidates'];
 export type NextStep = z.infer<typeof nextStep>;
 export type Echoed = z.infer<typeof echo>;
 export type Beat = Echoed['beats'][number];
@@ -44,7 +47,8 @@ export type BooksProgress = { stage: 'search' | 'verify' | 'choose'; found: numb
 
 /** 画面とAIの間の約束。本番(HTTP)とプレビューで差し替える */
 export type Api = {
-  extract(text: string): Promise<Extraction>;
+  /** 候補が書き上がるたびに、それまでの全部を onFound に渡す */
+  extract(lines: string[], onFound: (found: Found) => void): Promise<void>;
   next(d: Dialogue): Promise<NextStep>;
   /** 2026年の話を受けとめて返す言葉 */
   echo(d: Dialogue, previous?: string, feedback?: string): Promise<Echoed>;

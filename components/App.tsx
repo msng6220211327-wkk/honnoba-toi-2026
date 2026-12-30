@@ -1,12 +1,13 @@
 'use client';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { MouseEvent } from 'react';
 import { ERRORS, NONE, PROMPT, STARTS, UNSURE } from '../lib/content.ts';
+import { rank, toLines } from '../lib/lines.ts';
 import type { PaletteName } from '../lib/moya.ts';
 import { palettes } from '../lib/moya.ts';
 import { MAX_TURNS } from '../lib/tasks.ts';
 import { AppError } from '../lib/types.ts';
-import type { Api, Beat, Book, BooksProgress, Dialogue, ErrorCode, Extraction, Seed, Turn } from '../lib/types.ts';
+import type { Api, Beat, Book, BooksProgress, Dialogue, ErrorCode, Extraction, Found, Seed, Turn } from '../lib/types.ts';
 import { Cover } from './Cover.tsx';
 import { Share } from './Share.tsx';
 import type { ShareEnv } from './Share.tsx';
@@ -65,7 +66,7 @@ function sceneOf(s: State, turn: number): Scene {
       return [at('yellow', 0.66, 0.62, 0.42, 1.5, 0, 1), at('coral', 0.42, 0.82, 0.74, 2.1, 0, 1), at('blue', 0.5, 1.02, 0.7, 0.9), at('cream', 0.76, 0.24, 0.26, 0.7, 0.55, 1)][s.i];
     case 'choose': return at('sky', 0.9, 0.06, 0.34, 1.2, 0, 1);
     case 'paste': return at('orange', 0.96, 0.05, 0.3, 1.2);
-    case 'analyzing': return at('night', 0.5, 0.4, 0.42, 2, 0, 1);
+    case 'analyzing': return at('night', 0.5, 0.28, 0.32, 2, 0, 1);
     case 'candidates': return at('sky', 0.95, 0.07, 0.32, 1.1, 0, 1);
     case 'first': return at('yellow', 0.92, 0.95, 0.5, 1.7, 0, 1);
     case 'thinking': return at(TURN_COLORS[(turn + 1) % 7], 0.5, 0.42, 0.46, calm + 0.5, 0, 1);
@@ -90,6 +91,8 @@ const load = (): State => {
   try {
     const raw = sessionStorage.getItem(KEY);
     const s: State = raw ? { ...EMPTY, ...JSON.parse(raw) } : EMPTY;
+    // 候補が届いている途中で読み込み直したら、届いた分だけで続ける
+    if (s.extraction) s.extraction = { ...s.extraction, done: true };
     // 前の版で保存された、いまはない画面から戻ってきたとき
     return ['concept', 'question', 'lead'].includes(s.screen) ? { ...s, ...lastAnswer(s) } : s;
   } catch {
@@ -164,6 +167,33 @@ export function App({ api, env }: { api: Api; env: ShareEnv }) {
   const current = s.screen === 'ask' ? s.i : s.turns.length;
   const scene = sceneOf(s, current);
   const ink = palettes[scene.palette].ink;
+
+  /** 文に分けるのは端末の中で、選ぶのはAIで。1つ見つかったらすぐ見せて、残りはあとから足す */
+  const analyze = async (pasted: string) => {
+    const id = ++run.current;
+    const lines = toLines(pasted);
+    let shown = false;
+    setError(null);
+    go({ screen: 'analyzing', pasted, seed: null, turns: [], extraction: null });
+    const show = (found: Found, done: boolean) => {
+      if (id !== run.current) return;
+      const candidates = found.map((f) => ({ question: f.text, basis: f.lines.flatMap((n) => lines[n - 1] ?? []).slice(0, 2).join('」「') }));
+      if (shown) return setS((p) => ({ ...p, extraction: { candidates, done } }));
+      shown = true;
+      go({ screen: 'candidates', extraction: { candidates, done } });
+    };
+    let last: Found = [];
+    try {
+      if (!lines.length) return show([], true);
+      await api.extract(lines, (found) => show((last = found), false));
+      show(last, true);
+    } catch (e) {
+      if (id !== run.current) return;
+      // 途中まで届いていれば、その分で続けられる
+      if (last.length) return show(last, true);
+      setError({ code: e instanceof AppError ? e.code : 'AI', retry: () => void analyze(pasted), back: () => { setError(null); go({ screen: 'paste' }); } });
+    }
+  };
 
   /** 裏で本を探しはじめる。同じ話なら、進行中のものを使い回す */
   const startBooks = (d: Dialogue, exclude: string[], fix: string) => {
@@ -325,10 +355,10 @@ export function App({ api, env }: { api: Api; env: ShareEnv }) {
             note={env.aiNote}
             initial={s.pasted}
             keep={(pasted) => setS((p) => ({ ...p, pasted }))}
-            send={(pasted) => void call({ screen: 'analyzing', pasted, seed: null, turns: [] }, { screen: 'paste' }, () => api.extract(pasted), (extraction) => ({ screen: 'candidates', extraction }))}
+            send={(pasted) => void analyze(pasted)}
           />
         )}
-        {s.screen === 'analyzing' && <Waiting title="一年を、読んでいます" lines={['くり返し出てくる言葉をさがしています', '離れた話題のつながりを見ています', '心に残っていそうなことをならべています']} />}
+        {s.screen === 'analyzing' && <Reading text={s.pasted} />}
         {s.screen === 'candidates' && s.extraction && (
           <Candidates data={s.extraction} seed={s.seed} pick={(seed) => void advance([], seed, { screen: 'candidates' })} again={() => go({ screen: 'paste' })} />
         )}
@@ -557,10 +587,10 @@ function Paste({ ai, note, initial, keep, send }: { ai: string; note: string; in
 }
 
 function Candidates({ data, seed, pick, again }: { data: Extraction; seed: Seed; pick: (s: NonNullable<Seed>) => void; again: () => void }) {
-  const list = data.usable ? data.candidates : [];
+  const list = data.candidates;
   const [at, setAt] = useState(() => list.findIndex((c) => c.question === seed?.question));
   const [own, setOwn] = useState(seed && !list.some((c) => c.question === seed.question) ? seed.question : '');
-  if (!list.length)
+  if (!list.length && data.done)
     return (
       <div className="fill">
         <Title text={'この文章からは、\n見つけられ\nませんでした'} />
@@ -574,17 +604,18 @@ function Candidates({ data, seed, pick, again }: { data: Extraction; seed: Seed;
       <Rise i={3} className="lead">AIの読み取りなので、まちがいもあります。しっくりくるものだけ選んでください。</Rise>
       <div className="cands">
         {list.map((c, k) => (
-          <button key={k} type="button" className="cand rise" style={{ '--i': 4 + k } as React.CSSProperties} aria-pressed={at === k} onClick={() => { setAt(at === k ? -1 : k); setOwn(''); }}>
+          <button key={k} type="button" className="cand rise" style={{ '--i': k ? 0 : 4 } as React.CSSProperties} aria-pressed={at === k} onClick={() => { setAt(at === k ? -1 : k); setOwn(''); }}>
             <strong>{c.question}</strong>
-            <span>{c.kind === '推測' ? 'AIの推測: ' : '文章から: '}{c.basis}</span>
+            {c.basis && <span>「{c.basis}」から</span>}
           </button>
         ))}
+        {!data.done && <p className="more" role="status">ほかにも、さがしています</p>}
         <label className="own" htmlFor="own-q">
           <span>どれもちがうなら、自分の言葉で</span>
           <textarea id="own-q" rows={2} maxLength={150} value={own} placeholder="例: 便利になったのに、ずっと忙しかったこと" onChange={(e) => { setOwn(e.target.value); setAt(-1); }} />
         </label>
       </div>
-      <Next disabled={at < 0 && own.trim().length < 4} onClick={() => pick(at >= 0 ? { question: list[at].question, basis: `${list[at].kind}: ${list[at].basis}` } : { question: own.trim(), basis: '本人が自分の言葉で書いたこと' })}>
+      <Next disabled={at < 0 && own.trim().length < 4} onClick={() => pick(at >= 0 ? { question: list[at].question, basis: list[at].basis ? `「${list[at].basis.slice(0, 380)}」` : '振り返りの文章から' } : { question: own.trim(), basis: '本人が自分の言葉で書いたこと' })}>
         これについて話す
       </Next>
     </div>
@@ -682,6 +713,27 @@ function Waiting({ title, lines }: { title: string; lines: string[] }) {
     <div className="fill wait">
       <Title text={title} />
       <p role="status" key={k} className="swap">{lines[k % lines.length]}</p>
+    </div>
+  );
+}
+
+/** 待っているあいだ、貼り付けた文章から手がかりのある文を拾って見せる。端末の中だけで選んでいる */
+function Reading({ text }: { text: string }) {
+  const lines = useMemo(() => rank(toLines(text)).slice(0, 12), [text]);
+  const [k, setK] = useState(0);
+  useEffect(() => {
+    const t = setInterval(() => setK((n) => n + 1), 1300);
+    return () => clearInterval(t);
+  }, []);
+  return (
+    <div className="fill wait">
+      <Title text={'一年を、\n読んでいます'} />
+      <p role="status" className="lead">心が動いていそうなところを、さがしています</p>
+      {lines.length > 0 && (
+        <p key={k} className="pick" aria-hidden="true">
+          <mark>{lines[k % lines.length].slice(0, 70)}</mark>
+        </p>
+      )}
     </div>
   );
 }

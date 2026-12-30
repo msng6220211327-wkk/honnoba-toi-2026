@@ -13,6 +13,15 @@ const server = createServer(async (req, res) => {
   for await (const c of req) raw += c;
   sent.push({ model: req.url!.match(/models\/([^:]+):/)![1], body: JSON.parse(raw) });
   const r = replies.length > 1 ? replies.shift()! : replies[0];
+  if (req.url!.includes('alt=sse') && r.status === 200) {
+    // 1文字ずつではなく、3つに割って流す
+    const c = (r.body as any).candidates[0];
+    const t: string = c.content.parts[0].text;
+    const cut = Math.ceil(t.length / 3);
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    for (let i = 0; i < 3; i++) res.write(`data: ${JSON.stringify({ candidates: [{ content: { role: 'model', parts: [{ text: t.slice(i * cut, (i + 1) * cut) }] }, ...(i === 2 ? { finishReason: c.finishReason } : {}) }] })}\n\n`);
+    return res.end();
+  }
   res.writeHead(r.status, { 'content-type': 'application/json' });
   res.end(JSON.stringify(r.body));
 });
@@ -67,4 +76,20 @@ test('途中で切れた返事はやり直し、安全フィルタで止まっ�
   await assert.rejects(ask(tasks.nextTask(d)), { code: 'REFUSED' });
   replies = [{ status: 200, body: { promptFeedback: { blockReason: 'SAFETY' } } }];
   await assert.rejects(ask(tasks.nextTask(d)), { code: 'REFUSED' });
+});
+
+test('書きかけの文をそのつど渡し、最後に全体を確かめる', async () => {
+  const all = { candidates: [{ text: 'a', lines: [1] }, { text: 'b', lines: [2] }] };
+  replies = [ok(all)];
+  const seen: string[] = [];
+  assert.deepEqual(await ask(tasks.extractTask(['一つめの文です', '二つめの文です']), (t) => seen.push(t)), all);
+  assert.equal(seen.length, 3);
+  assert.ok(seen[0].length < seen[1].length && seen[2] === JSON.stringify(all));
+});
+
+test('考える深さの指定を受けつけないモデルでは、指定なしでやり直す', async () => {
+  replies = [err(400, 'INVALID_ARGUMENT', 'Thinking level is not supported'), ok(v)];
+  assert.deepEqual(await ask(tasks.nextTask(d)), v);
+  assert.equal(sent[1].body.generationConfig.thinkingConfig, undefined);
+  assert.equal(sent[1].model, 'gemini-3.8-flash');
 });

@@ -8,6 +8,7 @@ export function Client({ site }: { site: string }) {
   const env = useMemo<ShareEnv>(
     () => ({
       asset: '/img/',
+      ai: 'ChatGPTをつくるOpenAI社のAI',
       siteUrl: site || (typeof location === 'undefined' ? '' : location.origin),
       shelfUrl: 'https://kamiyama.honnoba.jp/search',
       native: typeof navigator !== 'undefined' && !!navigator.share && matchMedia('(pointer: coarse)').matches,

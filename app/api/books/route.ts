@@ -1,6 +1,6 @@
 import * as z from 'zod';
 import { verifyBooks } from '@/lib/books';
-import { ask } from '@/lib/claude';
+import { ask } from '@/lib/ai';
 import { codeOf, dialogueInput, fail, read } from '@/lib/guard';
 import { recommend } from '@/lib/recommend';
 

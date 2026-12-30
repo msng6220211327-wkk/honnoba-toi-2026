@@ -1,5 +1,5 @@
 import * as z from 'zod';
-import { ask } from '@/lib/claude';
+import { ask } from '@/lib/ai';
 import { handle } from '@/lib/guard';
 import { extractTask } from '@/lib/tasks';
 

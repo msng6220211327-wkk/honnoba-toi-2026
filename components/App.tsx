@@ -318,9 +318,10 @@ export function App({ api, env }: { api: Api; env: ShareEnv }) {
 
       <main key={`${s.screen}-${s.i}`} className={`scene ${leaving ? 'leaving' : ''}`} inert={!!error || undefined}>
         {s.screen === 'intro' && <Intro i={s.i} start={() => go({ screen: 'choose' })} asset={env.asset} />}
-        {s.screen === 'choose' && <Choose pick={(path) => go({ path, screen: path === 'A' ? 'paste' : 'first' })} />}
+        {s.screen === 'choose' && <Choose ai={env.ai} pick={(path) => go({ path, screen: path === 'A' ? 'paste' : 'first' })} />}
         {s.screen === 'paste' && (
           <Paste
+            ai={env.ai}
             initial={s.pasted}
             keep={(pasted) => setS((p) => ({ ...p, pasted }))}
             send={(pasted) => void call({ screen: 'analyzing', pasted, seed: null, turns: [] }, { screen: 'paste' }, () => api.extract(pasted), (extraction) => ({ screen: 'candidates', extraction }))}
@@ -467,7 +468,7 @@ function Intro({ i, start, asset }: { i: number; start: () => void; asset: strin
   );
 }
 
-function Choose({ pick }: { pick: (p: 'A' | 'B') => void }) {
+function Choose({ ai, pick }: { ai: string; pick: (p: 'A' | 'B') => void }) {
   return (
     <div className="fill">
       <Title text={'どうやって\n振り返る？'} />
@@ -487,7 +488,7 @@ function Choose({ pick }: { pick: (p: 'A' | 'B') => void }) {
         <summary>あなたの言葉の扱いについて</summary>
         <ul>
           <li>書いた内容は、ホンノバのサーバーには保存しません。誰かに公開されることもありません。</li>
-          <li>質問や本の紹介をつくるため、AI(Anthropic社のClaude)に送ります。安全確認のため、同社に最大30日ほど残る場合があります。</li>
+          <li>質問や本の紹介をつくるため、AI({ai})に送ります。安全確認のため、同社に最大30日ほど残る場合があります。</li>
           <li>途中の回答は、このタブを閉じるまで、お使いの端末の中にだけ残ります。「最初から」を押すと消えます。</li>
           <li>名前、連絡先、学校や会社の名前は書かないでください。</li>
         </ul>
@@ -496,7 +497,7 @@ function Choose({ pick }: { pick: (p: 'A' | 'B') => void }) {
   );
 }
 
-function Paste({ initial, keep, send }: { initial: string; keep: (t: string) => void; send: (t: string) => void }) {
+function Paste({ ai, initial, keep, send }: { ai: string; initial: string; keep: (t: string) => void; send: (t: string) => void }) {
   const [text, setText] = useState(initial);
   const [ok, setOk] = useState(false);
   const [copied, setCopied] = useState<'' | 'ok' | 'ng'>('');
@@ -540,7 +541,7 @@ function Paste({ initial, keep, send }: { initial: string; keep: (t: string) => 
         <p className="count" role="status">{problem || `${n.toLocaleString()}字`}</p>
         <label className="agree" htmlFor="agree">
           <input id="agree" type="checkbox" checked={ok} onChange={(e) => setOk(e.target.checked)} />
-          <span>名前や連絡先が入っていないことを確かめました。この文章をAI(Anthropic社のClaude)に送ることに同意します。</span>
+          <span>名前や連絡先が入っていないことを確かめました。この文章をAI({ai})に送ることに同意します。</span>
         </label>
         <button type="button" className="go" disabled={!ok || !n || !!problem} onClick={() => send(text.trim())}>
           心に残ったことをさがす

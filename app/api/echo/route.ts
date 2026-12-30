@@ -1,5 +1,5 @@
 import * as z from 'zod';
-import { ask } from '@/lib/claude';
+import { ask } from '@/lib/ai';
 import { dialogueInput, handle } from '@/lib/guard';
 import { echoTask } from '@/lib/tasks';
 

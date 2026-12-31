@@ -831,7 +831,7 @@ function BookCard({ b, i, total, next, searchUrl }: { b: Book; i: number; total:
         <div className="cover3d"><Cover b={b} i={i} /></div>
       </div>
       <div className="about">
-        <Rise i={2} className="angle">{b.angle}</Rise>
+        <Rise i={2} className="angle">{[b.kind, b.angle].filter(Boolean).join('  /  ')}</Rise>
         <Title text={b.hook} />
         <Rise i={5} className="name">
           <strong>『{b.title}』</strong>

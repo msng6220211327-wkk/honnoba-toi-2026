@@ -22,7 +22,7 @@ export async function recommend(
   const excludeIsbn = input.exclude.filter((x) => /^\d{13}$/.test(x));
   let found = 0;
 
-  for (let round = 0; round < 2 && pool.size < 5; round++) {
+  for (let round = 0; round < 2 && pool.size < 4; round++) {
     if (round > 0 && pool.size >= 3) break;
     onProgress({ stage: 'search', found });
     const { books: wanted }: z.infer<typeof bookCandidates> = await ask(
@@ -31,6 +31,7 @@ export async function recommend(
     tried.push(...wanted.map((w) => w.title));
     onProgress({ stage: 'verify', found });
     const { books, down, why } = await verify(wanted.slice(0, 12), excludeIsbn, () => onProgress({ stage: 'verify', found: ++found }));
+    onProgress({ stage: 'verify', found, note: why });
     if (down && !pool.size) throw new AppError('BOOK_SOURCE', why);
     books.forEach((b) => pool.set(b.id, b));
   }
@@ -59,6 +60,10 @@ export async function recommend(
 const plain = (list: VerifiedBook[]): Book[] =>
   [...list]
     .sort((a, b) => Number(!!b.description) - Number(!!a.description))
+    // 種類がちがう本を前に出す
+    .map((b, i, all) => ({ b, again: all.findIndex((x) => x.kind === b.kind) !== i }))
+    .sort((x, y) => Number(x.again) - Number(y.again))
+    .map((x) => x.b)
     .slice(0, 3)
     .map((b) => ({
       ...b,

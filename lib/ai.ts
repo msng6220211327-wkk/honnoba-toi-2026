@@ -84,7 +84,7 @@ export async function ask<S extends z.ZodType>(task: Task<S>, onText?: (text: st
           next();
         },
       );
-      timer = setTimeout(next, HEDGE);
+      timer = setTimeout(next, process.env.GEMINI_HEDGE_MS ? HEDGE : (task.patience ?? HEDGE));
     };
     next();
   });

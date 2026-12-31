@@ -4,7 +4,7 @@ import { recommend } from '../lib/recommend.ts';
 import { AppError } from '../lib/types.ts';
 import type { VerifiedBook } from '../lib/types.ts';
 
-const book = (n: number): VerifiedBook => ({ id: `978000000000${n}`, title: `本${n}`, author: 'a', publisher: '', year: '', isbn: `978000000000${n}`, description: n > 2 ? `紹介${n}` : '', covers: [], angle: '', sources: [] });
+const book = (n: number): VerifiedBook => ({ id: `978000000000${n}`, title: `本${n}`, author: 'a', publisher: '', year: '', isbn: `978000000000${n}`, description: n > 2 ? `紹介${n}` : '', covers: [], angle: '', kind: '', scene: '', sources: [] });
 const input = { dialogue: { seed: null, turns: [] }, exclude: [] };
 const verify = async () => ({ books: [1, 2, 3, 4, 5].map(book), down: false });
 const run = (picks: () => unknown) => {

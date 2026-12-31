@@ -48,7 +48,7 @@ test('データベースで見つかった本だけが残り、書誌はデー�
     if (u.includes('openbd')) return Response.json([{ summary: { cover: 'https://cover.example/x.jpg' }, onix: { CollateralDetail: { TextContent: [{ TextType: '03', Text: '紹介文' }] } } }]);
     return new Response('', { status: 429 });
   }) as typeof fetch;
-  const r = await verifyBooks([{ title: 'コンビニ人間', author: '村田沙耶香', isbn: '', angle: '物語から' }, { title: '存在しない本', author: '架空太郎', isbn: '', angle: '' }], [], () => {});
+  const r = await verifyBooks([{ title: 'コンビニ人間', author: '村田沙耶香', isbn: '', angle: '物語から', kind: '', scene: '' }, { title: '存在しない本', author: '架空太郎', isbn: '', angle: '', kind: '', scene: '' }], [], () => {});
   assert.equal(r.books.length, 1);
   assert.equal(r.down, false);
   assert.equal(r.books[0].publisher, '文藝春秋');
@@ -67,9 +67,9 @@ test('ほかが止まっていても、openBDで書名と著者が一致すれ�
   }) as typeof fetch;
   const r = await verifyBooks(
     [
-      { title: 'まるわかり幼稚園ライフ', author: '西東桂子', isbn: '978-4-7808-0195-8', angle: '' },
-      { title: '暇と退屈の倫理学', author: '國分功一郎', isbn: '9784101035413', angle: '' },
-      { title: 'まったく別の本', author: '國分功一郎', isbn: '9784101035413', angle: '' },
+      { title: 'まるわかり幼稚園ライフ', author: '西東桂子', isbn: '978-4-7808-0195-8', angle: '', kind: '', scene: '' },
+      { title: '暇と退屈の倫理学', author: '國分功一郎', isbn: '9784101035413', angle: '', kind: '', scene: '' },
+      { title: 'まったく別の本', author: '國分功一郎', isbn: '9784101035413', angle: '', kind: '', scene: '' },
     ], [], () => {});
   assert.deepEqual(r.books.map((b) => [b.title, b.author, b.year]), [['まるわかり幼稚園ライフ', '西東桂子', '2013'], ['暇と退屈の倫理学', '國分 功一郎', '2022']]);
   assert.deepEqual(r.books.map((b) => b.covers.length), [1, 0]);
@@ -82,14 +82,14 @@ test('版がいくつかあれば、表紙のある版を選ぶ', async () => {
     if (u.includes('openbd')) return Response.json([null, null]);
     return new Response('', { status: 503 });
   }) as typeof fetch;
-  const r = await verifyBooks([{ title: 'コンビニ人間', author: '村田沙耶香', isbn: '', angle: '' }], [], () => {});
+  const r = await verifyBooks([{ title: 'コンビニ人間', author: '村田沙耶香', isbn: '', angle: '', kind: '', scene: '' }], [], () => {});
   assert.equal(r.books[0].isbn, '9784163906188');
   assert.deepEqual(r.books[0].covers, ['https://books.google.com/x?id=9784163906188&fife=w480', 'https://books.google.com/x?id=9784163906188']);
 });
 
 test('データベースが全部止まっていたら、本を出さずにエラーにする', async () => {
   globalThis.fetch = (async () => { throw new Error('offline'); }) as typeof fetch;
-  const ask = (async () => ({ books: [{ title: 'コンビニ人間', author: '村田沙耶香', isbn: '', angle: '' }] })) as never;
+  const ask = (async () => ({ books: [{ title: 'コンビニ人間', author: '村田沙耶香', isbn: '', angle: '', kind: '', scene: '' }] })) as never;
   await assert.rejects(
     recommend({ dialogue: { seed: null, turns: [] }, exclude: [] }, ask, verifyBooks, () => {}),
     { code: 'BOOK_SOURCE' },
@@ -97,9 +97,9 @@ test('データベースが全部止まっていたら、本を出さずにエ�
 });
 
 test('AIが一覧にない本を選んでも、結果に入らない', async () => {
-  const book = (id: string): VerifiedBook => ({ id, title: `本${id}`, author: 'a', publisher: '', year: '', isbn: id, description: '', covers: [], sources: [], angle: '' });
+  const book = (id: string): VerifiedBook => ({ id, title: `本${id}`, author: 'a', publisher: '', year: '', isbn: id, description: '', covers: [], sources: [], angle: '', kind: '', scene: '' });
   let n = 0;
-  const ask = (async () => (n++ ? { picks: [{ id: '1' }, { id: 'にせもの' }, { id: '2' }] } : { books: [{ title: 'x', author: 'y', isbn: '', angle: '' }] })) as never;
+  const ask = (async () => (n++ ? { picks: [{ id: '1' }, { id: 'にせもの' }, { id: '2' }] } : { books: [{ title: 'x', author: 'y', isbn: '', angle: '', kind: '', scene: '' }] })) as never;
   const verify = async () => ({ books: ['1', '2', '3', '4', '5'].map(book), down: false });
   const got = await recommend({ dialogue: { seed: null, turns: [] }, exclude: [] }, ask, verify, () => {});
   assert.deepEqual(got.map((b) => b.id), ['1', '2']);

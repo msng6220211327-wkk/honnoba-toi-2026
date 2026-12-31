@@ -40,11 +40,14 @@ export type VerifiedBook = {
   sources: Source[];
   /** 候補を出した時点での、AIによる視点のメモ */
   angle: string;
+  /** 本の種類と、話のどこに響き合うか。どちらもAIのメモ */
+  kind: string;
+  scene: string;
 };
 
 export type Book = VerifiedBook & Omit<BookNote, 'id' | 'level'> & { level: BookNote['level'] | '' };
 export type BooksInput = { dialogue: Dialogue; exclude: string[] };
-export type BooksProgress = { stage: 'search' | 'verify' | 'choose'; found: number };
+export type BooksProgress = { stage: 'search' | 'verify' | 'choose'; found: number; note?: string };
 
 /** 画面とAIの間の約束。本番(HTTP)とプレビューで差し替える */
 export type Api = {

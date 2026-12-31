@@ -1,14 +1,19 @@
-import { mainTitle, sameAuthor, sameTitle, toIsbn13 } from './match.ts';
+import { mainTitle, normalize, sameAuthor, sameTitle, toIsbn13 } from './match.ts';
 import type { VerifiedBook } from './types.ts';
 
 /** isbn はAIの記憶なので手がかりにしか使わない。書名と著者がデータベースと一致したときだけ採用する */
-type Wanted = { title: string; author: string; isbn: string; angle: string };
-type Hit = Omit<VerifiedBook, 'id' | 'angle' | 'sources' | 'covers'> & { cover: string } & { link: string; label: string };
+type Wanted = { title: string; author: string; isbn: string; angle: string; kind: string; scene: string };
+type Hit = Omit<VerifiedBook, 'id' | 'angle' | 'kind' | 'scene' | 'sources' | 'covers'> & { cover: string } & { link: string; label: string };
 /** down = データベースにつながらなかった。none = つながったが見つからなかった */
 type Lookup = { hits: Hit[]; down: boolean; why?: string };
-const failed = (e: unknown): Lookup => ({ hits: [], down: true, why: /^\w+ \d+$/.test((e as Error).message) ? (e as Error).message : (e as Error).name });
+const failed = (e: unknown): Lookup => ({ hits: [], down: true, why: /^\w+ \d+/.test((e as Error).message) ? (e as Error).message : (e as Error).name });
 
 const TIMEOUT = 9000;
+const NDL_BUDGET = 20_000;
+/** これだけ見つかれば、国会図書館には聞かない */
+const ENOUGH = 6;
+/** 日本で出た本だけにする。海外で出た翻訳版を拾わないため */
+const japanese = (isbn: string) => isbn.startsWith('9784');
 const get = (url: string, timeout = TIMEOUT) => fetch(url, { signal: AbortSignal.timeout(timeout), headers: { accept: '*/*' } });
 
 const unescape = (s: string) =>
@@ -86,7 +91,10 @@ async function google(w: Wanted): Promise<Lookup> {
   if (process.env.GOOGLE_BOOKS_API_KEY) q.set('key', process.env.GOOGLE_BOOKS_API_KEY);
   try {
     const r = await get(`https://www.googleapis.com/books/v1/volumes?${q}`);
-    if (!r.ok) throw new Error(`google ${r.status}`);
+    if (!r.ok) {
+      const e = (await r.json().catch(() => null)) as { error?: { errors?: { reason?: string }[]; details?: { reason?: string }[] } } | null;
+      throw new Error(`google ${r.status} ${e?.error?.details?.find((d) => d.reason)?.reason ?? e?.error?.errors?.[0]?.reason ?? ''}`.trim());
+    }
     const items = ((await r.json()) as { items?: GoogleItem[] }).items ?? [];
     const hits = items.flatMap(({ volumeInfo: v }) => {
       const isbn = (v?.industryIdentifiers ?? []).map((x) => toIsbn13(x.identifier)).find(Boolean);
@@ -156,30 +164,41 @@ export async function verifyBooks(
   excludeIsbn: string[],
   onFound: () => void,
 ): Promise<{ books: VerifiedBook[]; down: boolean; why?: string }> {
-  // 国会図書館には一度に3件まで。続けてつながらなければ、残りは聞かない
-  const waiting = [...wanted.keys()];
+  const usable = (l: Lookup) => l.hits.filter((h) => japanese(h.isbn) && !excludeIsbn.includes(h.isbn));
+  const fromGoogle = await Promise.all(
+    wanted.map(async (w) => {
+      const l = await google(w);
+      if (usable(l).length) onFound();
+      return l;
+    }),
+  );
+  // 国会図書館は返事が遅いので、Googleで足りないときだけ、見つからなかった本を一度に3件ずつ聞く
   const fromNdl: Lookup[] = [];
-  let misses = 0;
-  const ndlDone = Promise.all(
-    [0, 1, 2].map(async () => {
-      for (let k = waiting.shift(); k !== undefined; k = waiting.shift()) {
-        fromNdl[k] = misses >= 3 ? { hits: [], down: true, why: 'ndl skipped' } : await ndl(wanted[k]);
-        misses = fromNdl[k].down ? misses + 1 : 0;
+  const waiting = [...wanted.keys()].filter((k) => !usable(fromGoogle[k]).length);
+  if (wanted.length - waiting.length < ENOUGH) {
+    const until = Date.now() + NDL_BUDGET;
+    let misses = 0;
+    const worker = async () => {
+      while (waiting.length && misses < 3 && Date.now() < until) {
+        const k = waiting.shift()!;
+        const l = await ndl(wanted[k]);
+        fromNdl[k] = l;
+        misses = l.down ? misses + 1 : 0;
+        if (usable(l).length) onFound();
       }
-    }),
-  );
-  const looked = await Promise.all(
-    wanted.map(async (w, k) => {
-      const g = await google(w);
-      // Googleで見つかれば、国会図書館は待たない
-      if (!g.hits.length) await ndlDone;
-      const n: Lookup = fromNdl[k] ?? { hits: [], down: false };
-      const hits = [...n.hits, ...g.hits].filter((h) => !excludeIsbn.includes(h.isbn));
-      if (hits.length) onFound();
-      return { w, hits, down: n.down && g.down, why: [n.why, g.why].filter(Boolean).join(', ') };
-    }),
-  );
-  const hints = wanted.map((w) => toIsbn13(w.isbn)).filter((x) => x && !excludeIsbn.includes(x));
+    };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([Promise.all([worker(), worker(), worker()]), new Promise((r) => { timer = setTimeout(r, NDL_BUDGET); })]);
+    clearTimeout(timer);
+  }
+  const looked = wanted.map((w, k) => {
+    const g = fromGoogle[k];
+    const n: Lookup = fromNdl[k] ?? { hits: [], down: true };
+    return { w, hits: [...usable(n), ...usable(g)], down: n.down && g.down };
+  });
+  const count = (l: Lookup[]) => `${l.filter((x) => x && usable(x).length).length}/${l.filter(Boolean).length}`;
+  const why = `google ${count(fromGoogle)}, ndl ${count(fromNdl)} ${[...new Set([...fromGoogle, ...fromNdl].flatMap((l) => l?.why ?? []))].join(', ')}`.trim();
+  const hints = wanted.map((w) => toIsbn13(w.isbn)).filter((x) => japanese(x) && !excludeIsbn.includes(x));
   const bd = await openBd([...new Set([...looked.flatMap((l) => l.hits.map((h) => h.isbn)), ...hints])]);
 
   const books = new Map<string, VerifiedBook>();
@@ -193,26 +212,30 @@ export async function verifyBooks(
     const covers = (isbn: string) => [
       ...new Set([bd.get(isbn)?.cover, ...hits.filter((h) => h.isbn === isbn).flatMap((h) => [sharp(h.cover), h.cover])].filter((u): u is string => !!u?.startsWith('https://'))),
     ];
-    // 表紙のある版、次に新しい版(手に入りやすい)を選ぶ
-    const best = [...hits].sort((a, b) => Number(covers(b.isbn).length > 0) - Number(covers(a.isbn).length > 0) || b.year.localeCompare(a.year))[0];
+    // 書名がそのまま一致する版、表紙のある版、新しい版(手に入りやすい)の順に選ぶ
+    const exact = (h: Hit) => Number(normalize(h.title) === normalize(w.title));
+    const best = [...hits].sort((a, b) => exact(b) - exact(a) || Number(covers(b.isbn).length > 0) - Number(covers(a.isbn).length > 0) || b.year.localeCompare(a.year))[0];
     const same = [...hits.filter((h) => h.isbn === best.isbn), ...(bd.has(best.isbn) ? [bd.get(best.isbn)!] : [])];
     const images = covers(best.isbn);
     if (process.env.NDL_COVERS === '1') images.push(`https://ndlsearch.ndl.go.jp/thumbnail/${best.isbn}.jpg`);
     books.set(best.isbn, {
       id: best.isbn,
       title: best.title,
-      author: best.author || w.author,
+      // 著者の照合は済んでいるので、ローマ字だけの表記は日本語の名前に置きかえる
+      author: /[ぁ-んァ-ヶ一-龠]/.test(best.author) ? best.author : w.author,
       publisher: same.find((h) => h.publisher)?.publisher ?? '',
       year: best.year,
       isbn: best.isbn,
       description: [...same].reverse().find((h) => h.description)?.description ?? hits.find((h) => h.description)?.description ?? '',
       covers: images,
       angle: w.angle,
+      kind: w.kind,
+      scene: w.scene,
       sources: [
         ...new Map(same.filter((h) => h.link.startsWith('https://') && (h.label !== '版元ドットコム' || same.length === 1 || h === best)).map((h) => [h.label, { label: h.label, url: h.link }])).values(),
         { label: '近くの図書館で探す(カーリル)', url: `https://calil.jp/book/${best.isbn}` },
       ],
     });
   }
-  return { books: [...books.values()], down: !books.size && looked.length > 0 && looked.every((l) => l.down), why: looked[0]?.why };
+  return { books: [...books.values()], down: !books.size && looked.length > 0 && looked.every((l) => l.down), why };
 }

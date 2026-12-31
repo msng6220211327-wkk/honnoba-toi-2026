@@ -95,7 +95,7 @@ const api: Api = {
         if (!(await sample?.limits().catch(() => null))?.webSearch) return { books: [], down: true };
         // 検索に送るのは書名と著者名だけ。対話の内容は含めない
         const { books } = await call(
-          `次の日本語の本が実在するか、Web検索で確かめてください。書名と著者がともに一致するページを実際に見つけた本だけを返します。見つからない本は入れず、記憶で補わないでください。最大6冊見つかれば十分です。\n${JSON.stringify(wanted.map(({ title, author }) => ({ title, author })))}`,
+          `次の日本語の本が実在するか、Web検索で確かめてください。書名と著者がともに一致するページを実際に見つけた本だけを返します。見つからない本は入れず、記憶で補わないでください。上から順に偏らないように確かめ、最大6冊見つかれば十分です。\n${JSON.stringify(wanted.map(({ title, author }) => ({ title, author })))}`,
           checked,
           true,
         );
@@ -105,7 +105,7 @@ const api: Api = {
           const isbn = toIsbn13(b.isbn);
           if (!w || !b.url.startsWith('https://') || !isbn || exclude.includes(isbn) || out.some((o) => o.isbn === isbn)) continue;
           out.push({
-            id: isbn, isbn, title: b.title, author: b.author, publisher: b.publisher, year: b.year.match(/\d{4}/)?.[0] ?? '', description: b.about, covers: [], angle: w.angle,
+            id: isbn, isbn, title: b.title, author: b.author, publisher: b.publisher, year: b.year.match(/\d{4}/)?.[0] ?? '', description: b.about, covers: [], angle: w.angle, kind: w.kind, scene: w.scene,
             sources: [
               { label: `確認したページ(${new URL(b.url).hostname.replace(/^www\./, '')})`, url: b.url },
               { label: '近くの図書館で探す(カーリル)', url: `https://calil.jp/book/${isbn}` },
